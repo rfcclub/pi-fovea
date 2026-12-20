@@ -55,6 +55,7 @@ import {
 import { aggregateFiles, harvestFile, promote, type FileSigs } from "./discover.js";
 import { makeFileSource } from "./source.js";
 import { extractProtocolAnchors } from "./protocols.js";
+import { isKotlinFile, kotlinFacts } from "./kotlin.js";
 import type { CallSite, Graph, ImportSite, LiteralSite, SymbolRec } from "./types.js";
 import type { AnchorDraft } from "./anchors.js";
 import type { JoinIndex } from "./join.js";
@@ -72,7 +73,7 @@ export interface FileFacts {
   sigs?: FileSigs;
 }
 
-const CACHE_VERSION = 25; // v25: R dependencies in guarded and same-line expressions
+const CACHE_VERSION = 26; // v26: Kotlin packages, imports and receiver types
 
 // Honest coverage: what the extractor could NOT see. Tools and status render
 // this so a thin graph never reads as a small repo; omissions are explicit.
@@ -789,6 +790,25 @@ const extractInto = async (
         extractLiterals(batch, root, source),
         extractAnchors(code, root, enclosingId, packRules.pack),
       ]);
+    }
+
+    // Kotlin: package/imports and receiver types come from a source read;
+    // ast-grep's generic call patterns carry only the bare callee name.
+    const kotlinFiles = code.filter(isKotlinFile);
+    if (kotlinFiles.length) {
+      const callsByFile = new Map<string, CallSite[]>();
+      const rest: CallSite[] = [];
+      for (const call of calls) {
+        if (isKotlinFile(call.file))
+          (callsByFile.get(call.file) ?? callsByFile.set(call.file, []).get(call.file)!).push(call);
+        else rest.push(call);
+      }
+      const kt = await mapLimit(kotlinFiles, 8, async (rel) =>
+        kotlinFacts(rel, (await source.read(rel)) ?? "", callsByFile.get(rel) ?? []),
+      );
+      imports = [...imports, ...kt.flatMap((facts) => facts.imports)];
+      calls = [...rest, ...kt.flatMap((facts) => facts.calls)];
+      for (const facts of kt) for (const symbol of facts.symbols) symbols.push(symbol);
     }
 
     return { batch, symbols, imports, calls, literals, anchors, fileRouteAnchors, protocolAnchors };
