@@ -470,6 +470,35 @@ export const assembleGraphWithIndex = async (
   }
 
   const importIndex = buildImportIndex(files);
+
+  // Kotlin resolves names through packages: `package` + top-level declaration
+  // names give each class an FQN, and every file sees its own package's names
+  // without an import. Built from kotlin-package sites, so only files whose
+  // facts carry a package take part.
+  const kotlinPkgOf = new Map<string, string>();
+  const kotlinPkgFiles = new Map<string, string[]>();
+  const kotlinFqn = new Map<string, string[]>();
+  for (const rel of files) {
+    const pkg = facts(rel)?.imports.find((imp) => imp.form === "kotlin-package")?.spec;
+    if (!pkg) continue;
+    kotlinPkgOf.set(rel, pkg);
+    pushIndex(kotlinPkgFiles, pkg, rel);
+    for (const idx of byFile.get(rel) ?? []) {
+      const n = nodes[idx]!;
+      if (n.kind === "file" || n.name.includes(".")) continue;
+      pushIndex(kotlinFqn, `${pkg}.${n.name}`, rel);
+    }
+  }
+  const resolveKotlinImport = (spec: string): string[] => {
+    if (spec.endsWith(".*")) return kotlinPkgFiles.get(spec.slice(0, -2)) ?? [];
+    // `a.b.Outer.Inner` / `a.b.Type.member`: walk back to a declared FQN.
+    for (let fqn = spec; fqn.includes("."); fqn = fqn.slice(0, fqn.lastIndexOf("."))) {
+      const hit = kotlinFqn.get(fqn);
+      if (hit) return [...new Set(hit)];
+    }
+    return [];
+  };
+  const kotlinVisible = new Map<string, Set<string>>();
   const resolveFamily = importFamilyResolver(files);
   const importCoverage: ImportCoverage = {
     sites: 0,
@@ -532,7 +561,41 @@ export const assembleGraphWithIndex = async (
     const f = facts(rel);
     if (!f) return;
     for (const imp of f.imports) {
+      if (imp.form === "kotlin-package") {
+        const same = kotlinPkgFiles.get(imp.spec) ?? [];
+        const visible = kotlinVisible.get(rel) ?? kotlinVisible.set(rel, new Set()).get(rel)!;
+        for (const file of same) if (file !== rel) visible.add(file);
+        continue;
+      }
       importCoverage.sites++;
+      if (imp.form === "kotlin") {
+        const hits = resolveKotlinImport(imp.spec);
+        if (!hits.length) {
+          importCoverage.unresolved++;
+          noteImport(
+            imp,
+            "unresolved",
+            "no declaration with this Kotlin FQN in the selected graph; may be a library",
+          );
+          continue;
+        }
+        importCoverage.resolved++;
+        const visible = kotlinVisible.get(rel) ?? kotlinVisible.set(rel, new Set()).get(rel)!;
+        for (const file of hits) visible.add(file);
+        if (imp.spec.endsWith(".*")) continue; // a package, not one dependency
+        for (const file of hits) {
+          if (file === rel) continue;
+          const evidence: EdgeEvidence = {
+            strategy: "kotlin-import",
+            rule: "kotlin-fqn",
+            source: imp.spec,
+            candidates: hits.length,
+          };
+          pushEdge(fileIdx.get(rel)!, fileIdx.get(file)!, "imports", 0.3, evidence);
+          (importTargets.get(rel) ?? importTargets.set(rel, []).get(rel)!).push({ file, evidence });
+        }
+        continue;
+      }
       if (imp.dynamic) {
         const family = resolveFamily(imp);
         if (!family.files.length) {
@@ -634,6 +697,7 @@ export const assembleGraphWithIndex = async (
     if (!f) return;
     const targets = importTargets.get(rel) ?? [];
     const imported = new Set(targets.map((target) => target.file));
+    for (const file of kotlinVisible.get(rel) ?? []) imported.add(file);
     const bend = langFamily(rel) === "bend";
     const aliases = bend
       ? targets.filter((target) => target.alias).sort((a, b) => b.alias!.length - a.alias!.length)
@@ -646,7 +710,7 @@ export const assembleGraphWithIndex = async (
         notePkgSite(pkgQuals, pkgQual[1]!, rel);
       // Section markers are navigation, not callables: a call whose name
       // matches a `# Title ----` line never invokes the marker.
-      const cands = (byName.get(name.toLowerCase()) ?? []).filter(
+      let cands = (byName.get(name.toLowerCase()) ?? []).filter(
         (i) =>
           nodes[i]!.kind !== "section" &&
           (!["r", "qmd", "rmd"].includes(langFamily(rel)) || nodes[i]!.lang === "R") &&
@@ -655,10 +719,40 @@ export const assembleGraphWithIndex = async (
               nodes[i]!.name === name &&
               nodes[i]!.file === (alias?.file ?? rel))),
       );
+      if (call.receiverType) {
+        // Receiver-typed member call: bind to that type's method only. A
+        // known receiver type with no such method (inherited, extension,
+        // library type) yields no edge rather than a same-named stranger.
+        const owner = `${call.receiverType}.`;
+        const typed = cands.filter((i) => nodes[i]!.name.startsWith(owner));
+        if (typed.length && typed.length <= 3) {
+          const from = enclosingIdx(rel, call.line);
+          for (const to of typed) {
+            pushEdge(from, to, "invokes", 0.7, {
+              strategy: "receiver-type",
+              rule: "call-target-resolution",
+              source: `${call.receiver ?? call.receiverType}.${call.callee}: ${call.receiverType}`,
+              candidates: cands.length,
+            });
+          }
+        }
+        continue;
+      }
       if (!cands.length || cands.length > 48) continue;
       let strategy: EdgeEvidence["strategy"] = "same-file-symbol";
       let chosen: number[] = cands.filter((i) => nodes[i]!.file === rel);
-      if (!chosen.length) {
+      // A bare Kotlin call reaches members of its own class (same file) or
+      // top-level functions and constructors; another file's methods only
+      // through a receiver.
+      if (kotlinPkgOf.has(rel) && call.receiver === undefined) {
+        cands = cands.filter((i) => nodes[i]!.file === rel || !nodes[i]!.name.includes("."));
+        if (!cands.length) continue;
+      }
+      // A Kotlin member call whose receiver type is unknown (a chain, a
+      // lambda's `it`) must not bind through package visibility: every file
+      // of the package would offer its same-named methods.
+      const untypedKotlinMember = kotlinPkgOf.has(rel) && call.receiver !== undefined;
+      if (!chosen.length && !untypedKotlinMember) {
         strategy = "imported-symbol";
         chosen = cands.filter((i) => imported.has(nodes[i]!.file));
       }

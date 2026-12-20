@@ -51,6 +51,8 @@ type EdgeStrategy =
   | "same-file-symbol"
   | "imported-symbol"
   | "globally-unique-symbol"
+  | "receiver-type"
+  | "kotlin-import"
   | "signature-extends"
   | "signature-implements"
   | "normalized-literal"
@@ -150,12 +152,16 @@ export interface ImportSite {
   /** Import origin language for notebook chunks: python packages are not R dependencies. */
   origin?: "r" | "python";
   /** Native R import syntax: only source literals resolve to repository files. */
-  form?: "r-package" | "r-source";
+  form?: "r-package" | "r-source" | "kotlin" | "kotlin-package";
 }
 export interface CallSite {
   file: string;
   line: number;
   callee: string;
+  /** Receiver text of a member call (`$O` in `$O.$M(...)`), when captured. */
+  receiver?: string;
+  /** Declared type of a simple receiver (Kotlin), for receiver-typed resolution. */
+  receiverType?: string;
 }
 export interface LiteralSite {
   file: string;

@@ -578,7 +578,12 @@ discovering files or reading a live worktree. See [docs/substrate.md](docs/subst
 ## Languages
 
 Full symbol and call extraction: **TypeScript, TSX, JavaScript, Python, Go, and Rust**.
-Outline-based symbols: **Elixir, Ruby, C, C++, Java, Kotlin, Lua, PHP, Swift, Scala, Haskell, and Bash**.
+Outline-based symbols: **Elixir, Ruby, C, C++, Java, Lua, PHP, Swift, Scala, Haskell, and Bash**.
+**Kotlin** adds package/import resolution by FQN, same-package visibility, and
+receiver-typed calls: a simple receiver declared as `name: Type`, constructed as
+`val x = Type(...)`, or written `Type.f()` / `Type(...).f()` binds to that
+type's method. A typed receiver without such a method (inherited, extension, or
+library type) yields no edge; type inference beyond declarations is not modeled.
 Config joins through literals: **YAML, JSON, TOML, env, Markdown, and OpenAPI**.
 Exact contract topology: **Protocol Buffers (`.proto`) and GraphQL (`.graphql`, `.gql`)**, joined to gRPC, tRPC, oRPC, Hono, and producer/consumer call sites.
 

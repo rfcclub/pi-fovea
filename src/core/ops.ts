@@ -361,6 +361,33 @@ export const resolveSeeds = (
     const key = term.toLowerCase();
     for (const idx of g.byName.get(key) ?? []) bump(idx, 1);
   }
+  // A question of several words ("review accept revise block decision") names
+  // one place where those words meet. Rank each term hit by how many distinct
+  // terms its file holds (exact names, or words inside a symbol's name), so
+  // `AcceptanceVerdict { ACCEPT, REVISE, BLOCK }` outranks an unrelated
+  // `fun review()` that matches one word.
+  const wordTerms = [...new Set(terms.map((t) => t.toLowerCase()).filter((t) => t.length >= 4))];
+  if (wordTerms.length >= 2 && scored.size > 0) {
+    const termsByFile = new Map<string, Set<string>>();
+    const hitsByFile = new Map<string, Array<{ i: number; exact: boolean }>>();
+    g.nodes.forEach((n, i) => {
+      if (n.kind === "file" || n.kind === "anchor" || !allows(i)) return;
+      const lower = n.name.toLowerCase();
+      const tail = lower.slice(lower.lastIndexOf(".") + 1);
+      for (const t of wordTerms) {
+        const exact = tail === t || lower === t;
+        if (!exact && !tail.includes(t)) continue;
+        (termsByFile.get(n.file) ?? termsByFile.set(n.file, new Set()).get(n.file)!).add(t);
+        (hitsByFile.get(n.file) ?? hitsByFile.set(n.file, []).get(n.file)!).push({ i, exact });
+      }
+    });
+    for (const [file, hits] of hitsByFile) {
+      const covered = termsByFile.get(file)!.size;
+      if (covered < 2) continue;
+      const boost = covered / wordTerms.length;
+      for (const { i, exact } of hits) bump(i, (exact ? 1 : 0.6) + boost);
+    }
+  }
   if (scored.size === 0) {
     // Substring fallback over symbol names.
     const hay: Array<{ i: number; name: string }> = [];

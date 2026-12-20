@@ -162,8 +162,14 @@ const MAX_OUTLINE_NAME = 256;
 const OUTLINE_NAME_MALFORMED = /[\s{}]/;
 const OUTLINE_NAME_HEAD = /^[A-Za-z_$][A-Za-z0-9_$]*/;
 
+// Kotlin backtick identifiers (`should do X when Y`) are real names: test
+// methods use them, and dropping them attributes every call inside a test to
+// the previous declaration.
+const BACKTICK_NAME = /^`[^`\n]{1,200}`$/;
+
 const outlineName = (name: string): string | undefined => {
   if (name.length <= MAX_OUTLINE_NAME && !OUTLINE_NAME_MALFORMED.test(name)) return name;
+  if (BACKTICK_NAME.test(name)) return name;
   return OUTLINE_NAME_HEAD.exec(name)?.[0];
 };
 
@@ -390,7 +396,7 @@ IMPORT_PATTERNS.JavaScript = IMPORT_PATTERNS.TypeScript!;
 IMPORT_PATTERNS.Tsx = IMPORT_PATTERNS.TypeScript!;
 
 export const supportsImportExtraction = (language: string): boolean =>
-  isNativeLang(language) || !!IMPORT_PATTERNS[language]?.length;
+  isNativeLang(language) || language === "Kotlin" || !!IMPORT_PATTERNS[language]?.length;
 
 // Only literal paths and one-hole expressions are modeled. Never evaluate code
 // or interpret arbitrary expressions as a static module specifier.
@@ -617,7 +623,13 @@ const callsFromMatches = (matches: readonly AgMatch[]): CallSite[] => {
     if (!callee) continue;
     const name = callee.trim();
     if (CALL_WARDS.has(name.toLowerCase())) continue;
-    if (name.length > 1) out.push({ file: m.file, line: m.line, callee: name });
+    if (name.length <= 1) continue;
+    const receiver = m.single.M !== undefined ? m.single.O?.trim() : undefined;
+    out.push(
+      receiver
+        ? { file: m.file, line: m.line, callee: name, receiver }
+        : { file: m.file, line: m.line, callee: name },
+    );
   }
   return out;
 };
